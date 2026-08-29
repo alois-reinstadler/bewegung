@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@humanspeak/svelte-motion@0.10.0': eecf0501ed6aaa6d6f1f7a6872d4e4bf6148d64465d8000de2da9b874e241fe3
+  '@humanspeak/svelte-motion@0.10.0': 6395ca5fcd80dd6ad3005e6d941983e56f7b753f187cc62566e2ce535c301983
 
 importers:
 
@@ -16,7 +16,7 @@ importers:
         version: 10.0.1(eslint@10.9.1)
       '@humanspeak/svelte-motion':
         specifier: 0.10.0
-        version: 0.10.0(patch_hash=eecf0501ed6aaa6d6f1f7a6872d4e4bf6148d64465d8000de2da9b874e241fe3)(svelte@5.56.10(@typescript-eslint/types@8.68.0))
+        version: 0.10.0(patch_hash=6395ca5fcd80dd6ad3005e6d941983e56f7b753f187cc62566e2ce535c301983)(svelte@5.56.10(@typescript-eslint/types@8.68.0))
       '@playwright/test':
         specifier: ^1.60.0
         version: 1.62.1
@@ -1323,7 +1323,7 @@ snapshots:
 
   '@humanfs/types@0.15.0': {}
 
-  '@humanspeak/svelte-motion@0.10.0(patch_hash=eecf0501ed6aaa6d6f1f7a6872d4e4bf6148d64465d8000de2da9b874e241fe3)(svelte@5.56.10(@typescript-eslint/types@8.68.0))':
+  '@humanspeak/svelte-motion@0.10.0(patch_hash=6395ca5fcd80dd6ad3005e6d941983e56f7b753f187cc62566e2ce535c301983)(svelte@5.56.10(@typescript-eslint/types@8.68.0))':
     dependencies:
       acorn: 8.18.0
       motion: 13.1.1

@@ -100,7 +100,7 @@ index ac0769b2c839bd234fc566aebce1b48d5621e3d2..313537f5e46310b7c6fa774fddc683e9
              currentSafeToRemove = noopSafeToRemove
              animatePresence?.notifyExitComplete()
 diff --git a/dist/html/_MotionContainer.svelte b/dist/html/_MotionContainer.svelte
-index 266a83338b997d53cfdcc538b6025cbd757f99c0..616322e1cd9c818303e4f5fa2f3ee579790d6ece 100644
+index 266a83338b997d53cfdcc538b6025cbd757f99c0..f9fb2ec0013d5d512cc5b32ede80e78fe105d33a 100644
 --- a/dist/html/_MotionContainer.svelte
 +++ b/dist/html/_MotionContainer.svelte
 @@ -48,6 +48,7 @@
@@ -140,7 +140,7 @@ index 266a83338b997d53cfdcc538b6025cbd757f99c0..616322e1cd9c818303e4f5fa2f3ee579
  
      // Use the provided key for presence tracking, normalized to a string so
      // numeric keys (e.g. 0) address the same registry entries as their
-@@ -1134,6 +1148,101 @@
+@@ -1134,6 +1148,108 @@
      const resolvedAnimate = $derived(
          resolveAnimate(effectiveAnimate, variantsProp, effectiveCustom)
      )
@@ -231,6 +231,13 @@ index 266a83338b997d53cfdcc538b6025cbd757f99c0..616322e1cd9c818303e4f5fa2f3ee579
 +        }
 +    }
 +
++    const nativePresenceReentry = (_node: Element): TransitionConfig => {
++        if (nativeExitControls.length > 0 || nativeExitCounted) {
++            cancelNativeExit(nativeExitGeneration)
++        }
++        return { duration: 0 }
++    }
++
 +    onDestroy(() => {
 +        nativeExitGeneration += 1
 +        stopNativeExitControls()
@@ -242,7 +249,7 @@ index 266a83338b997d53cfdcc538b6025cbd757f99c0..616322e1cd9c818303e4f5fa2f3ee579
      // `resolvedExit` is gone: the exit target is resolved by the animationState
      // from `props.exit` now, and the clone path resolves its own via
      // `resolvePresenceExit`. (plan 004 Step 4)
-@@ -2887,7 +2996,7 @@
+@@ -2887,7 +3003,7 @@
          // 3. Key actually changed (not undefined → value on mount)
          // 4. Not already transitioning
          if (
@@ -251,10 +258,11 @@ index 266a83338b997d53cfdcc538b6025cbd757f99c0..616322e1cd9c818303e4f5fa2f3ee579
              !element ||
              isLoaded !== 'ready' ||
              keyTrackerIsTransitioning ||
-@@ -3159,16 +3268,28 @@
+@@ -3159,16 +3275,31 @@
              bind:this={element}
              xmlns={SVG_NAMESPACE}
              {...derivedAttrs}
++            in:nativePresenceReentry|global
 +            out:nativePresenceExit|global
          />
          <!-- trunk-ignore(eslint/svelte/no-at-html-tags): optimized appear emits a JSON-escaped SSR bootstrap script, not user-authored HTML. -->
@@ -265,6 +273,7 @@ index 266a83338b997d53cfdcc538b6025cbd757f99c0..616322e1cd9c818303e4f5fa2f3ee579
 +            this={tag}
 +            bind:this={element}
 +            {...derivedAttrs}
++            in:nativePresenceReentry|global
 +            out:nativePresenceExit|global
 +        />
          <!-- trunk-ignore(eslint/svelte/no-at-html-tags): optimized appear emits a JSON-escaped SSR bootstrap script, not user-authored HTML. -->
@@ -277,17 +286,24 @@ index 266a83338b997d53cfdcc538b6025cbd757f99c0..616322e1cd9c818303e4f5fa2f3ee579
 +        bind:this={element}
 +        xmlns={SVG_NAMESPACE}
 +        {...derivedAttrs}
++        in:nativePresenceReentry|global
 +        out:nativePresenceExit|global
 +    >
          {#if motionValueChild}
              {motionValueChildText ?? motionValueChildInitialText}
          {:else}
-@@ -3178,7 +3299,7 @@
+@@ -3178,7 +3309,13 @@
      <!-- trunk-ignore(eslint/svelte/no-at-html-tags): optimized appear emits a JSON-escaped SSR bootstrap script, not user-authored HTML. -->
      {@html renderedOptimizedAppearScript}
  {:else}
 -    <svelte:element this={tag} bind:this={element} {...derivedAttrs}>
-+    <svelte:element this={tag} bind:this={element} {...derivedAttrs} out:nativePresenceExit|global>
++    <svelte:element
++        this={tag}
++        bind:this={element}
++        {...derivedAttrs}
++        in:nativePresenceReentry|global
++        out:nativePresenceExit|global
++    >
          {#if motionValueChild}
              {motionValueChildText ?? motionValueChildInitialText}
          {:else}

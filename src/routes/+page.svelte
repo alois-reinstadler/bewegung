@@ -83,7 +83,7 @@
 							key="native-card"
 							class="presence-card aurora"
 							initial={{ opacity: 0, scale: 0.92, y: 18 }}
-							animate={{ opacity: 1, scale: 1, y: 0 }}
+							animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
 							exit={{
 								opacity: 0,
 								scale: 0.86,

@@ -69,7 +69,7 @@ Test Files  6 passed (6)
 Tests       91 passed (91)
 ```
 
-Scenario 1 asserts identity and lifecycle counts at 0 ms and 119 ms, exact removal at 120 ms, same-branch re-entry without remount or late removal, and teardown without late style writes or pending frame callbacks. The shared planner delegates transition selection, defaults, terminal keyframes, and spring duration calculation to `motion-dom`, including delay, repeat, and repeat-delay timing.
+Scenario 1 asserts identity and lifecycle counts at 0 ms and 119 ms, exact removal at 120 ms, same-branch re-entry without remount or late removal, restored animate styles after re-entry, and teardown without late style writes or pending frame callbacks. The shared planner delegates transition selection, defaults, terminal keyframes, and spring duration calculation to `motion-dom`, including delay, repeat, and repeat-delay timing. Live Pages verification exposed that Svelte could cancel an `out:` transition while leaving Motion's terminal exit styles applied; a paired native `in:` bridge now stops the exit generation and retargets the same node to its animate state.
 
 Scenario 2 preserves the capability boundary: caller-owned control flow remains approximate and mounts incoming content immediately, with the exact development diagnostic `PRESENCE_WAIT_REQUIRES_OWNERSHIP`. Only the owned `present` plus named `child` path freezes incoming snippet invocation and component mounting until outgoing settlement. Clone-based double mounting is not classified as wait.
 
@@ -98,7 +98,7 @@ The humanspeak contribution path remains viable. The presence behavior and Reord
 
 ## Infrastructure blocker
 
-The configured preview was retried once after this slice. `/workspace/previews/preview.env` allocated `http://hetzner-server.tail.alrein.casa:4011`, but Vite again exited before opening a listener with `getaddrinfo ENOTFOUND hetzner-server.tail.alrein.casa`. No alternate public or `0.0.0.0` listener was created, so browser interaction and console/network inspection remain blocked. No browser tab was opened during this retry.
+The configured preview was retried for both the contribution worktree and the root showcase. `/workspace/previews/preview.env` allocated ports 4011 and 4010 on `hetzner-server.tail.alrein.casa`, but Vite exited before opening either listener with `getaddrinfo ENOTFOUND`. No alternate public or `0.0.0.0` listener was created. The deployed GitHub Pages artifact was instead verified in the mandated shared Chrome: every document, script, and stylesheet returned 200; scenarios 1 and 2 were exercised; and no console error, warning, or browser issue was present.
 
 ## Slice boundary
 
