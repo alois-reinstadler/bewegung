@@ -1,0 +1,446 @@
+diff --git a/dist/components/AnimatePresence.svelte b/dist/components/AnimatePresence.svelte
+index 57617c53e7f9c54e456a5451385072a4f5fc86f2..0018994317cfab3bedbb05bf0197e01934ba0857 100644
+--- a/dist/components/AnimatePresence.svelte
++++ b/dist/components/AnimatePresence.svelte
+@@ -1,5 +1,6 @@
+ <script lang="ts">
+-    import type { Snippet } from 'svelte'
++    import { untrack, type Snippet } from 'svelte'
++    import { DEV } from 'esm-env'
+     import PresenceChild from './PresenceChild.svelte'
+     import type { AnimatePresenceMode } from '../types'
+     import {
+@@ -61,6 +62,12 @@
+         onExitComplete
+     }: Props = $props()
+ 
++    if (DEV && untrack(() => mode) === 'wait' && untrack(() => child) === undefined) {
++        console.warn(
++            'PRESENCE_WAIT_REQUIRES_OWNERSHIP: mode="wait" benötigt `present` und das benannte `child`-Snippet; aufrufereigener Kontrollfluss bleibt nur näherungsweise.'
++        )
++    }
++
+     pwLog('[AnimatePresence] mounting', {
+         initial,
+         mode,
+diff --git a/dist/components/PresenceChild.svelte b/dist/components/PresenceChild.svelte
+index ac0769b2c839bd234fc566aebce1b48d5621e3d2..313537f5e46310b7c6fa774fddc683e9e41ea4b4 100644
+--- a/dist/components/PresenceChild.svelte
++++ b/dist/components/PresenceChild.svelte
+@@ -49,7 +49,7 @@
+     //   'completed'     — consumer signaled completion. Stop rendering.
+     //   'enter-blocked' — mode='wait' is holding this child out of the tree
+     //                     until all sibling exits complete.
+-    type ExitPhase = 'idle' | 'holding' | 'completed' | 'enter-blocked'
++    type ExitPhase = 'idle' | 'holding' | 'native-exiting' | 'completed' | 'enter-blocked'
+     let phase = $state<ExitPhase>('idle')
+     // Track the prior `present` value so we only start an exit on a true→false
+     // transition, not when mounted with `present=false` (a no-op steady state).
+@@ -64,6 +64,7 @@
+     let currentSafeToRemove: () => void = noopSafeToRemove
+     let waitEnterVersion = 0
+     let unsubscribeEnterUnblocked: (() => void) | null = null
++    let nativeExitRoots = $state(0)
+ 
+     function noopSafeToRemove() {}
+ 
+@@ -114,7 +115,8 @@
+         // completion, `currentSafeToRemove` no longer points at `self`, so
+         // this branch no-ops — a stale capture cannot complete a later exit.
+         const self: () => void = () => {
+-            if (currentSafeToRemove !== self || phase !== 'holding') return
++            if (currentSafeToRemove !== self || (phase !== 'holding' && phase !== 'native-exiting'))
++                return
+             phase = 'completed'
+             currentSafeToRemove = noopSafeToRemove
+             animatePresence?.notifyExitComplete()
+@@ -130,6 +132,18 @@
+         },
+         get safeToRemove() {
+             return currentSafeToRemove
++        },
++        registerNativeExit() {
++            nativeExitRoots += 1
++            let registered = true
++            return () => {
++                if (!registered) return
++                registered = false
++                nativeExitRoots = Math.max(0, nativeExitRoots - 1)
++            }
++        },
++        get hasNativeExit() {
++            return nativeExitRoots > 0
+         }
+     })
+ 
+@@ -159,10 +173,14 @@
+             currentSafeToRemove = noopSafeToRemove
+         } else if (prevPresent && !current && currentPhase === 'idle') {
+             cancelWaitEnterBlock()
+-            phase = 'holding'
++            phase = nativeExitRoots > 0 ? 'native-exiting' : 'holding'
+             currentSafeToRemove = mintSafeToRemove()
+             animatePresence?.notifyExitStart()
+-        } else if (!prevPresent && current && currentPhase === 'holding') {
++        } else if (
++            !prevPresent &&
++            current &&
++            (currentPhase === 'holding' || currentPhase === 'native-exiting')
++        ) {
+             // Re-entry mid-hold cancels the exit accounting. Replacing the
+             // slot invalidates the cycle's `safeToRemove` for any consumer
+             // that captured it.
+@@ -200,7 +218,7 @@
+         // in-flight exit counter leaks: onExitComplete never fires and
+         // mode='wait' blocks sibling enters forever. Analogue of
+         // upstream's PresenceChild register-cleanup fix (motion#3707).
+-        if (phase === 'holding') {
++        if (phase === 'holding' || phase === 'native-exiting') {
+             phase = 'completed'
+             currentSafeToRemove = noopSafeToRemove
+             animatePresence?.notifyExitComplete()
+diff --git a/dist/html/_MotionContainer.svelte b/dist/html/_MotionContainer.svelte
+index 266a83338b997d53cfdcc538b6025cbd757f99c0..616322e1cd9c818303e4f5fa2f3ee579790d6ece 100644
+--- a/dist/html/_MotionContainer.svelte
++++ b/dist/html/_MotionContainer.svelte
+@@ -48,6 +48,7 @@
+     } from 'motion-dom'
+     import { isPlaywrightEnv, pwLog } from '../utils/log'
+     import { onDestroy, untrack, type Snippet } from 'svelte'
++    import type { TransitionConfig } from 'svelte/transition'
+     import { VOID_TAGS } from '../utils/constants'
+     // `animateWithLifecycle` is gone from this file with whilePan's swap onto
+     // `animateTarget` — the container no longer animates an ELEMENT anywhere.
+@@ -88,6 +89,7 @@
+         getPresenceDepth,
+         setPresenceDepth
+     } from '../utils/presence'
++    import { resolveExitPlan } from '../utils/presenceExitPlan'
+     import { getInitialKeyframes } from '../utils/initial'
+     import { attachDrag, type AttachDragCleanup, type AttachDragOptions } from '../utils/drag'
+     import { attachPan, type AttachPanCleanup } from '../utils/pan'
+@@ -669,7 +671,19 @@
+     // Upstream AnimatePresence only holds direct motion children for exit.
+     // Nested motion elements can animate on mount/update, but their own
+     // conditional unmounts are immediate unless wrapped in another boundary.
+-    const shouldRegisterPresenceExit = !!context && presenceDepth === 0 && !inPresenceChild
++    const isDirectPresenceRoot = !!context && presenceDepth === 0 && !inPresenceChild
++    const isOwnedPresenceRoot = inPresenceChild && presenceDepth === 1
++    const shouldUseNativePresenceExit =
++        untrack(() => exitProp) !== undefined && (isDirectPresenceRoot || isOwnedPresenceRoot)
++    // The legacy clone remains available only to old internal callers that do
++    // not provide an exit. Canonical motion exits retain their actual element
++    // through the native Svelte outro below.
++    const shouldRegisterPresenceExit = isDirectPresenceRoot && !shouldUseNativePresenceExit
++
++    const unregisterOwnedNativeExit = shouldUseNativePresenceExit
++        ? presenceChildContext?.registerNativeExit?.()
++        : undefined
++    if (unregisterOwnedNativeExit) onDestroy(unregisterOwnedNativeExit)
+ 
+     // Use the provided key for presence tracking, normalized to a string so
+     // numeric keys (e.g. 0) address the same registry entries as their
+@@ -1134,6 +1148,101 @@
+     const resolvedAnimate = $derived(
+         resolveAnimate(effectiveAnimate, variantsProp, effectiveCustom)
+     )
++
++    let nativeExitGeneration = 0
++    let nativeExitControls: ReturnType<typeof animateTarget> = []
++    let nativeExitCounted = false
++
++    const stopNativeExitControls = (): void => {
++        for (const control of nativeExitControls) control.stop()
++        nativeExitControls = []
++    }
++
++    const finishNativeExit = (generation: number): void => {
++        if (generation !== nativeExitGeneration) return
++        stopNativeExitControls()
++
++        if (isOwnedPresenceRoot) {
++            presenceChildContext?.safeToRemove()
++        } else if (nativeExitCounted) {
++            nativeExitCounted = false
++            context?.notifyExitComplete()
++        }
++    }
++
++    const cancelNativeExit = (generation: number): void => {
++        if (generation !== nativeExitGeneration) return
++        nativeExitGeneration += 1
++        stopNativeExitControls()
++
++        if (isDirectPresenceRoot && nativeExitCounted) {
++            nativeExitCounted = false
++            context?.notifyExitComplete()
++        }
++
++        const resumeTarget = resolveAnimate(declarativeAnimateProp, variantsProp, effectiveCustom)
++        if (visualElement && resumeTarget) {
++            nativeExitControls = animateTarget(visualElement, {
++                ...resumeTarget,
++                transition: mergedTransition as Transition
++            })
++        }
++    }
++
++    /** Native Svelte outro bridge for canonical live-node presence. */
++    const nativePresenceExit = (_node: Element): TransitionConfig => {
++        if (!(shouldUseNativePresenceExit && visualElement)) return { duration: 0 }
++
++        const resolved = resolveExit(exitProp, variantsProp, resolvePresenceCustom())
++        if (!resolved) return { duration: 0 }
++
++        const filtered = filterReducedMotionKeyframes(
++            resolved as Record<string, unknown>,
++            reducedMotion
++        ) as TargetAndTransition
++        const current = { ...visualElement.latestValues }
++        const velocity = Object.fromEntries(
++            Object.keys(filtered)
++                .filter((key) => key !== 'transition' && key !== 'transitionEnd')
++                .map((key) => [key, visualElement.getValue(key)?.getVelocity() ?? 0])
++        )
++        const plan = resolveExitPlan({
++            target: filtered,
++            transition: mergedTransition as Transition,
++            current,
++            velocity
++        })
++        const generation = ++nativeExitGeneration
++
++        stopNativeExitControls()
++        if (isDirectPresenceRoot) {
++            context?.notifyExitStart()
++            nativeExitCounted = true
++        }
++        nativeExitControls = animateTarget(visualElement, plan.target)
++
++        if (plan.holdMs === 0) finishNativeExit(generation)
++
++        let progressed = false
++
++        return {
++            duration: plan.holdMs,
++            tick: (t) => {
++                if (t < 1) progressed = true
++                if (t <= 0) finishNativeExit(generation)
++                else if (t >= 1 && progressed) cancelNativeExit(generation)
++            }
++        }
++    }
++
++    onDestroy(() => {
++        nativeExitGeneration += 1
++        stopNativeExitControls()
++        if (nativeExitCounted) {
++            nativeExitCounted = false
++            context?.notifyExitComplete()
++        }
++    })
+     // `resolvedExit` is gone: the exit target is resolved by the animationState
+     // from `props.exit` now, and the clone path resolves its own via
+     // `resolvePresenceExit`. (plan 004 Step 4)
+@@ -2887,7 +2996,7 @@
+         // 3. Key actually changed (not undefined → value on mount)
+         // 4. Not already transitioning
+         if (
+-            !shouldRegisterPresenceExit ||
++            !isDirectPresenceRoot ||
+             !element ||
+             isLoaded !== 'ready' ||
+             keyTrackerIsTransitioning ||
+@@ -3159,16 +3268,28 @@
+             bind:this={element}
+             xmlns={SVG_NAMESPACE}
+             {...derivedAttrs}
++            out:nativePresenceExit|global
+         />
+         <!-- trunk-ignore(eslint/svelte/no-at-html-tags): optimized appear emits a JSON-escaped SSR bootstrap script, not user-authored HTML. -->
+         {@html renderedOptimizedAppearScript}
+     {:else}
+-        <svelte:element this={tag} bind:this={element} {...derivedAttrs} />
++        <svelte:element
++            this={tag}
++            bind:this={element}
++            {...derivedAttrs}
++            out:nativePresenceExit|global
++        />
+         <!-- trunk-ignore(eslint/svelte/no-at-html-tags): optimized appear emits a JSON-escaped SSR bootstrap script, not user-authored HTML. -->
+         {@html renderedOptimizedAppearScript}
+     {/if}
+ {:else if isSVGTag(String(tag))}
+-    <svelte:element this={renderTag} bind:this={element} xmlns={SVG_NAMESPACE} {...derivedAttrs}>
++    <svelte:element
++        this={renderTag}
++        bind:this={element}
++        xmlns={SVG_NAMESPACE}
++        {...derivedAttrs}
++        out:nativePresenceExit|global
++    >
+         {#if motionValueChild}
+             {motionValueChildText ?? motionValueChildInitialText}
+         {:else}
+@@ -3178,7 +3299,7 @@
+     <!-- trunk-ignore(eslint/svelte/no-at-html-tags): optimized appear emits a JSON-escaped SSR bootstrap script, not user-authored HTML. -->
+     {@html renderedOptimizedAppearScript}
+ {:else}
+-    <svelte:element this={tag} bind:this={element} {...derivedAttrs}>
++    <svelte:element this={tag} bind:this={element} {...derivedAttrs} out:nativePresenceExit|global>
+         {#if motionValueChild}
+             {motionValueChildText ?? motionValueChildInitialText}
+         {:else}
+diff --git a/dist/reorder.d.ts b/dist/reorder.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ede74eb1df9308f5ac0a290a37806460df14c6e2
+--- /dev/null
++++ b/dist/reorder.d.ts
+@@ -0,0 +1,23 @@
++import type { ReorderGroupProps, ReorderItemProps } from './components/Reorder/types';
++import type { ComponentConstructorOptions, SvelteComponent } from 'svelte';
++type EmptyComponentRecord = Record<string, never>;
++/** Public generic component contract for Reorder.Group. */
++export interface ReorderGroupComponent {
++    new <V>(options: ComponentConstructorOptions<ReorderGroupProps<V>>): SvelteComponent<ReorderGroupProps<V>, EmptyComponentRecord, EmptyComponentRecord>;
++    <V>(internal: unknown, props: ReorderGroupProps<V>): EmptyComponentRecord;
++    readonly z_$$bindings?: 'ref';
++}
++/** Public generic component contract for Reorder.Item. */
++export interface ReorderItemComponent {
++    new <V>(options: ComponentConstructorOptions<ReorderItemProps<V>>): SvelteComponent<ReorderItemProps<V>, EmptyComponentRecord, EmptyComponentRecord>;
++    <V>(internal: unknown, props: ReorderItemProps<V>): EmptyComponentRecord;
++    readonly z_$$bindings?: 'ref';
++}
++/** Public namespace shape for the generic reorder components. */
++export interface ReorderComponents {
++    readonly Group: ReorderGroupComponent;
++    readonly Item: ReorderItemComponent;
++}
++/** Drag-to-reorder components mirroring Motion's Reorder namespace. */
++export declare const Reorder: ReorderComponents;
++export {};
+diff --git a/dist/utils/presence.d.ts b/dist/utils/presence.d.ts
+index 0400813c78f50d8f669b41d5c04770d887b1531f..c78c85391b57884a8b099eeeee832828599f2515 100644
+--- a/dist/utils/presence.d.ts
++++ b/dist/utils/presence.d.ts
+@@ -226,6 +226,10 @@ export type PresenceChildContext = {
+      * Idempotent and versioned (calls from a canceled exit cycle are no-ops).
+      */
+     safeToRemove: () => void;
++    /** Register a direct motion root that can retain itself with a native Svelte outro. */
++    registerNativeExit?: () => () => void;
++    /** Whether the current child has a native retained exit root. */
++    readonly hasNativeExit?: boolean;
+ };
+ /**
+  * Get the nearest `PresenceChild` context from Svelte component context, or
+diff --git a/dist/utils/presenceExitPlan.d.ts b/dist/utils/presenceExitPlan.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..465d3aa3058a73bf12375ce74ed1df8864774eec
+--- /dev/null
++++ b/dist/utils/presenceExitPlan.d.ts
+@@ -0,0 +1,15 @@
++import { type AnyResolvedKeyframe, type TargetAndTransition, type Transition } from 'motion-dom';
++type ResolvedValues = Readonly<Record<string, AnyResolvedKeyframe>>;
++export type ResolvedExitPlan = Readonly<{
++    holdMs: number;
++    target: TargetAndTransition;
++    terminal: ResolvedValues;
++}>;
++type ResolveExitPlanOptions = {
++    target: TargetAndTransition;
++    transition?: Transition;
++    current?: ResolvedValues;
++    velocity?: Readonly<Record<string, number>>;
++};
++export declare function resolveExitPlan({ target, transition, current, velocity }: ResolveExitPlanOptions): ResolvedExitPlan;
++export {};
+diff --git a/dist/utils/presenceExitPlan.js b/dist/utils/presenceExitPlan.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..608e24baee17a5c8bf7d907351a82f2cf472b0e5
+--- /dev/null
++++ b/dist/utils/presenceExitPlan.js
+@@ -0,0 +1,82 @@
++import { calcGeneratorDuration, getDefaultTransition, getFinalKeyframe, getValueTransition, isTransitionDefined, spring } from 'motion-dom';
++const milliseconds = (seconds) => typeof seconds === 'number' && Number.isFinite(seconds) ? Math.max(0, seconds * 1000) : 0;
++const finiteRepeat = (repeat) => typeof repeat === 'number' && Number.isFinite(repeat) ? Math.max(0, Math.floor(repeat)) : 0;
++const isSpringTransition = (transition) => transition.type === 'spring' ||
++    ['stiffness', 'damping', 'mass', 'bounce', 'visualDuration'].some((key) => transition[key] !== undefined);
++const numericKeyframes = (target, current) => {
++    const values = Array.isArray(target) ? target : [current ?? null, target];
++    const resolved = [];
++    let previous = typeof current === 'number' ? current : undefined;
++    for (const value of values) {
++        if (value === null && previous !== undefined) {
++            resolved.push(previous);
++            continue;
++        }
++        if (typeof value !== 'number' || !Number.isFinite(value))
++            return null;
++        resolved.push(value);
++        previous = value;
++    }
++    return resolved.length >= 2 ? resolved : null;
++};
++const segmentDuration = (key, target, transition, current, velocity) => {
++    const keyframes = Array.isArray(target) ? target : [current ?? null, target];
++    const selected = (getValueTransition(transition, key) ?? {});
++    const root = transition;
++    const options = { ...selected };
++    if (!isTransitionDefined(options)) {
++        Object.assign(options, getDefaultTransition(key, {
++            keyframes
++        }));
++    }
++    const delayMs = milliseconds(options.delay ?? root.delay);
++    const repeat = finiteRepeat(options.repeat);
++    const repeatDelayMs = milliseconds(options.repeatDelay);
++    let activeMs = 0;
++    if (options.skipAnimations !== true && options.type !== false) {
++        const numeric = numericKeyframes(target, current);
++        if (numeric && isSpringTransition(options)) {
++            const springOptions = {
++                ...options,
++                keyframes: numeric,
++                velocity: velocity ?? 0
++            };
++            if (typeof options.duration === 'number') {
++                springOptions.duration = milliseconds(options.duration);
++            }
++            activeMs = calcGeneratorDuration(spring(springOptions));
++        }
++        else {
++            activeMs = milliseconds(options.duration);
++        }
++    }
++    if (!Number.isFinite(activeMs))
++        return delayMs;
++    return delayMs + activeMs * (repeat + 1) + repeatDelayMs * repeat;
++};
++export function resolveExitPlan({ target, transition = {}, current = {}, velocity = {} }) {
++    const { transition: targetTransition, transitionEnd, ...keyframes } = target;
++    const effectiveTransition = {
++        ...transition,
++        ...(targetTransition ?? {})
++    };
++    const terminal = {};
++    let holdMs = 0;
++    for (const [key, value] of Object.entries(keyframes)) {
++        if (value === undefined)
++            continue;
++        const selected = (getValueTransition(effectiveTransition, key) ?? {});
++        const sequence = (Array.isArray(value) ? value : [value]);
++        const final = getFinalKeyframe(sequence, selected);
++        if (final !== undefined && final !== null)
++            terminal[key] = final;
++        holdMs = Math.max(holdMs, segmentDuration(key, value, effectiveTransition, current[key], velocity[key]));
++    }
++    if (transitionEnd)
++        Object.assign(terminal, transitionEnd);
++    return Object.freeze({
++        holdMs: Math.ceil(holdMs),
++        target: Object.freeze({ ...keyframes, transition: effectiveTransition, transitionEnd }),
++        terminal: Object.freeze(terminal)
++    });
++}
