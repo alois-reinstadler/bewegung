@@ -23,9 +23,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - name: Configure pnpm store
-        run: pnpm config set store-dir "$RUNNER_TEMP/pnpm-store"
       - run: pnpm install --frozen-lockfile
+        env:
+          PNPM_CONFIG_STORE_DIR: ${{ runner.temp }}/pnpm-store
       - run: pnpm check
       - run: pnpm build
         env:
