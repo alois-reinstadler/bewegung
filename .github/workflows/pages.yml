@@ -23,6 +23,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          package-manager-cache: false
       - run: pnpm install --frozen-lockfile
         env:
           PNPM_CONFIG_STORE_DIR: ${{ runner.temp }}/pnpm-store
